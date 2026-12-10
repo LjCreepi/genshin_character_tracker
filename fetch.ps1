@@ -107,9 +107,16 @@ function Fmt($p, $v) {
     $n = if ($propNames.ContainsKey($p)) { $propNames[$p] } else { $p }
     if ($flatProps -contains $p) { "$n $([math]::Round($v))" } else { "$n $([math]::Round($v, 1))%" }
 }
-function T($h) { $v = $script:loc["$h"]; if ($v) { $v } else { '?' } }
+function T($h, [string]$icon = '') {
+    $v = $script:loc["$h"]
+    if ($v) { return $v }
+    $script:miss++
+    Write-Host "No English text for hash '$h' (icon: $icon)"
+    if ($icon) { "? ($icon)" } else { '?' }
+}
 
-function Update-Enka {
+function Build-Enka {
+    $script:miss = 0
     $cfg = Get-Config
     $d = Invoke-RestMethod "https://enka.network/api/uid/$($cfg.uid)" -Headers @{ 'User-Agent' = 'GenshinTracker/1.0' }
     if (-not $d.avatarInfoList) { throw "No showcase characters visible. Add characters to your in-game Character Showcase and enable 'Show Character Details'." }
@@ -122,23 +129,28 @@ function Update-Enka {
         $info = $store["$($a.avatarId)-$($a.skillDepotId)"]
         if (-not $info) { $info = $store["$($a.avatarId)"] }
         if (-not $info) { continue }
-        $order = @($info['SkillOrder'])
+        $order = @($info['SkillOrder'] | ForEach-Object { "$_" })
+        $slm = $a.skillLevelMap.PSObject.Properties
+        if (@($order | Where-Object { $slm[$_] }).Count -lt 3) {
+            # ids don't match (e.g. Traveler): use the 3 lowest skill ids = attack, skill, burst
+            $order = @($slm | Sort-Object { [long]$_.Name } | Select-Object -First 3 | ForEach-Object { $_.Name })
+        }
         $tal = @()
         for ($i = 0; $i -lt [math]::Min(3, $order.Count); $i++) {
-            $p = $a.skillLevelMap.PSObject.Properties["$($order[$i])"]
+            $p = $slm[$order[$i]]
             $tal += [ordered]@{ name = $labels[$i]; lvl = $(if ($p) { [int]$p.Value } else { 0 }) }
         }
         $w = $a.equipList | Where-Object { $_.flat.itemType -eq 'ITEM_WEAPON' } | Select-Object -First 1
         $wp = $null
         if ($w) {
             $aff = if ($w.weapon.affixMap) { ($w.weapon.affixMap.PSObject.Properties | Select-Object -First 1).Value + 1 } else { 1 }
-            $wp = [ordered]@{ name = (T $w.flat.nameTextMapHash); lvl = [int]$w.weapon.level; r = $aff }
+            $wp = [ordered]@{ name = (T $w.flat.nameTextMapHash $w.flat.icon); lvl = [int]$w.weapon.level; r = $aff }
         }
         $rel = @()
         foreach ($e in $a.equipList) {
             if ($e.flat.itemType -ne 'ITEM_RELIQUARY') { continue }
             $rel += [ordered]@{
-                pos = $slotNames[$e.flat.equipType]; name = (T $e.flat.nameTextMapHash); set = (T $e.flat.setNameTextMapHash)
+                pos = $slotNames[$e.flat.equipType]; name = (T $e.flat.nameTextMapHash $e.flat.icon); set = (T $e.flat.setNameTextMapHash $e.flat.icon)
                 lvl = [int]($e.reliquary.level - 1)
                 main = (Fmt $e.flat.reliquaryMainstat.mainPropId $e.flat.reliquaryMainstat.statValue)
                 subs = @($e.flat.reliquarySubstats | ForEach-Object { Fmt $_.appendPropId $_.statValue })
@@ -157,11 +169,22 @@ function Update-Enka {
         )
         $list += [ordered]@{
             id = [long]$a.avatarId; name = (T $info['NameTextMapHash']); lvl = [int]$a.propMap.'4001'.val
-            fr = [int]$a.fetterInfo.expLevel; con = @($a.talentIdList).Count
+            fr = [int]$a.fetterInfo.expLevel; con = $(if ($a.talentIdList) { @($a.talentIdList).Count } else { 0 })
             wp = $wp; tal = $tal; rel = $rel; st = $st
         }
     }
-    Save-Data 'enka' ([ordered]@{ source = 'enka'; fetchedAt = (Get-Date).ToString('s'); uid = "$($cfg.uid)"; list = $list })
+    return [ordered]@{ source = 'enka'; fetchedAt = (Get-Date).ToString('s'); uid = "$($cfg.uid)"; list = $list }
+}
+
+function Update-Enka {
+    $out = Build-Enka
+    if ($script:miss -gt 0) {
+        # name tables may be outdated: re-download once and retry
+        Write-Host "Some names were missing, refreshing name tables..."
+        Remove-Item (Join-Path $DataDir 'store-*.json') -ErrorAction SilentlyContinue
+        $out = Build-Enka
+    }
+    Save-Data 'enka' $out
 }
 
 function Update-Data([string]$src = 'hoyolab') {
