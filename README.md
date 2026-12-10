@@ -41,6 +41,11 @@ Without the UI: `.\fetch.ps1 -Source enka` or `.\fetch.ps1 -Source hoyolab`
 | `index.html` | The UI |
 | `config.json` | Your UID and optional cookies (you create this) |
 
+## Troubleshooting
+
+- **"config.json not found":** the file must be named exactly `config.json` and sit in the same folder as `fetch.ps1`. Windows often hides extensions, so it may really be `config.json.txt`. Turn on View > Show > File name extensions in Explorer to check.
+- **Weapon or artifact names show `?` (Enka source):** Enka's name table doesn't contain every item (often low-level gear). The PowerShell window prints the missing hash. In `names.json` add lines like `"3890291955": "Set Name"`. Overrides are checked first. **Important**: please give feedback on this repo with names.json. It is for everyones benefit if it grows.
+
 ## Notes
 
 - Keep `config.json` private. The cookies work like a login token and are only sent to hoyolab.com.

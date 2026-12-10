@@ -12,8 +12,12 @@ function Get-LatestPath([string]$src) { Join-Path $DataDir "latest-$src.json" }
 
 function Get-Config {
     $p = Join-Path $Root 'config.json'
-    if (-not (Test-Path $p)) { throw "config.json missing. Copy config.example.json to config.json and fill it in." }
-    Get-Content $p -Raw | ConvertFrom-Json
+    if (-not (Test-Path $p)) {
+        if (Test-Path "$p.txt") { throw "Found config.json.txt - rename it to config.json (Explorer: View > Show > File name extensions)." }
+        throw "config.json not found. Looked in: $p  -  copy config.example.json to config.json in that folder and fill it in."
+    }
+    try { Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { throw "config.json is not valid JSON ($($_.Exception.Message)). Check for missing quotes or commas." }
 }
 
 function Save-Data([string]$src, $out) {
@@ -108,10 +112,14 @@ function Fmt($p, $v) {
     if ($flatProps -contains $p) { "$n $([math]::Round($v))" } else { "$n $([math]::Round($v, 1))%" }
 }
 function T($h, [string]$icon = '') {
-    $v = $script:loc["$h"]
+    $v = $script:names["$h"]
+    if (-not $v) { $v = $script:loc["$h"] }
     if ($v) { return $v }
     $script:miss++
-    Write-Host "No English text for hash '$h' (icon: $icon)"
+    if (-not $script:seen["$h"]) {
+        $script:seen["$h"] = $true
+        Write-Host "No name for hash '$h' (icon: $icon). To name it, add  `"$h`": `"Your Name`"  to names.json"
+    }
     if ($icon) { "? ($icon)" } else { '?' }
 }
 
@@ -122,6 +130,13 @@ function Build-Enka {
     if (-not $d.avatarInfoList) { throw "No showcase characters visible. Add characters to your in-game Character Showcase and enable 'Show Character Details'." }
     $store = Get-Store 'characters'
     $script:loc = (Get-Store 'loc')['en']
+    $script:seen = @{}
+    $script:names = @{}
+    $np = Join-Path $Root 'names.json'
+    if (Test-Path $np) {
+        try { (Get-Content $np -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $script:names[$_.Name] = $_.Value } }
+        catch { throw "names.json is not valid JSON ($($_.Exception.Message))." }
+    }
     $labels = @('Normal Attack', 'Elemental Skill', 'Elemental Burst')
 
     $list = @()
@@ -178,8 +193,9 @@ function Build-Enka {
 
 function Update-Enka {
     $out = Build-Enka
-    if ($script:miss -gt 0) {
-        # name tables may be outdated: re-download once and retry
+    $locFile = Join-Path $DataDir 'store-loc.json'
+    if ($script:miss -gt 0 -and (Test-Path $locFile) -and ((Get-Date) - (Get-Item $locFile).LastWriteTime).TotalHours -gt 24) {
+        # cached name tables may be outdated: re-download once and retry
         Write-Host "Some names were missing, refreshing name tables..."
         Remove-Item (Join-Path $DataDir 'store-*.json') -ErrorAction SilentlyContinue
         $out = Build-Enka
