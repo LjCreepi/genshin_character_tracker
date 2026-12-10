@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genshin Tracker</title>
+<style>
+:root{--bg:#f6f5f2;--fg:#1d1d1f;--mut:#6b6b70;--card:#fff;--line:#e2e0da;--acc:#3b6fd4;--up:#1f8a4c}
+@media(prefers-color-scheme:dark){:root{--bg:#16171a;--fg:#ececee;--mut:#9a9aa2;--card:#1f2024;--line:#33343a;--acc:#7da4f5;--up:#5cc98a}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg);display:grid;grid-template-columns:270px 1fr;height:100vh}
+aside{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.bar{padding:10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
+input,select,button{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+#list{overflow:auto;flex:1}
+.it{padding:8px 12px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;justify-content:space-between}
+.it:hover,.it.on{background:var(--card)}.it small,.mut{color:var(--mut)}
+main{overflow:auto;padding:20px 24px}
+h1{margin:0 0 2px;font-size:22px}h3{margin:18px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.box b{display:block;font-size:12px;color:var(--mut);font-weight:500}
+.rel{margin-bottom:8px}.rel ul{margin:4px 0 0;padding-left:18px}
+.chg{color:var(--up)}#msg{font-size:12px;min-height:16px}.err{color:#d33}
+</style></head><body>
+<aside>
+  <div class="bar">
+    <select id="src" title="Data source">
+      <option value="hoyolab">Source: HoYoLAB (all characters, cookies)</option>
+      <option value="enka">Source: Enka (showcase only, no login)</option>
+    </select>
+    <button class="p" id="ref">Refresh</button>
+    <input id="q" placeholder="Search character…">
+    <select id="cmp" title="Compare against an older snapshot"></select>
+    <div id="msg" class="mut"></div>
+  </div>
+  <div id="list"></div>
+</aside>
+<main id="main"><p class="mut">No data yet. Fill in config.json and press “Refresh from HoYoLAB”.</p></main>
+<script>
+let D=null,sel=null,old=null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const api=async(u,o)=>{const r=await fetch(u,o);const j=await r.json();if(j.error)throw new Error(j.error);return j};
+const say=(t,e)=>{const m=$('#msg');m.textContent=t;m.className=e?'err':'mut'};
+const pn=(map,id)=>(map&&map[id]&&map[id].name)||('Stat '+id);
+
+function norm(c,map){
+  const b=c.base||{},w=c.weapon||{};
+  return{
+    id:b.id,name:b.name,lvl:b.level,fr:b.fetter,
+    con:b.actived_constellation_num??(c.constellations||[]).filter(x=>x.is_actived).length,
+    wp:w.name?{name:w.name,lvl:w.level,r:w.affix_level}:null,
+    tal:(c.skills||[]).filter(s=>s.skill_type===1).map(s=>({name:s.name,lvl:s.level})),
+    rel:(c.relics||[]).slice().sort((a,b)=>a.pos-b.pos).map(r=>({
+      pos:r.pos_name||('Slot '+r.pos),name:r.name,set:r.set&&r.set.name,lvl:r.level,
+      main:r.main_property?pn(map,r.main_property.property_type)+' '+r.main_property.value:'',
+      subs:(r.sub_property_list||[]).map(s=>pn(map,s.property_type)+' '+s.value+(s.times>1?' ('+s.times+' rolls)':''))})),
+    st:(c.selected_properties||c.base_properties||[]).map(p=>({n:pn(map,p.property_type),v:p.final}))
+  };
+}
+const SRC=()=>$('#src').value;
+const chars=d=>d&&d.list?(d.source==='enka'?d.list:d.list.map(c=>norm(c,d.property_map))):[];
+
+function diff(n,o){
+  if(!o)return[];const out=[],p=(l,a,b)=>{if(a!==b)out.push(`${l}: ${a} → ${b}`)};
+  p('Level',o.lvl,n.lvl);p('Friendship',o.fr,n.fr);p('Constellation','C'+o.con,'C'+n.con);
+  if(o.wp&&n.wp){o.wp.name!==n.wp.name?out.push(`Weapon: ${o.wp.name} → ${n.wp.name}`):p('Weapon Lv.',o.wp.lvl,n.wp.lvl)}
+  n.tal.forEach((t,i)=>o.tal[i]&&p(t.name+' talent',o.tal[i].lvl,t.lvl));
+  n.rel.forEach(r=>{const x=o.rel.find(y=>y.pos===r.pos);
+    if(!x)out.push(`${r.pos}: new ${r.name}`);else if(x.name!==r.name||x.main!==r.main)out.push(`${r.pos}: swapped to ${r.name}`);else p(r.pos+' artifact +',x.lvl,r.lvl)});
+  return out;
+}
+
+function text(c){
+  const L=[`${c.name} — Lv.${c.lvl} | Friendship ${c.fr} | C${c.con}`];
+  if(c.wp)L.push(`Weapon: ${c.wp.name} Lv.${c.wp.lvl} R${c.wp.r}`);
+  L.push('Talents: '+c.tal.map(t=>`${t.name} ${t.lvl}`).join(', '));
+  L.push('Stats: '+c.st.map(s=>`${s.n} ${s.v}`).join(', '));
+  c.rel.forEach(r=>L.push(`${r.pos} [${r.set}] +${r.lvl} — ${r.main} | ${r.subs.join(', ')}`));
+  return L.join('\n');
+}
+
+function renderList(){
+  const q=$('#q').value.toLowerCase();
+  $('#list').innerHTML=chars(D).filter(c=>(c.name||'').toLowerCase().includes(q))
+    .map(c=>`<div class="it ${c.id===sel?'on':''}" data-id="${c.id}"><span>${esc(c.name)}</span><small>Lv.${c.lvl} · C${c.con}</small></div>`).join('');
+  document.querySelectorAll('.it').forEach(e=>e.onclick=()=>{sel=+e.dataset.id;renderList();renderMain()});
+}
+
+function renderMain(){
+  const c=chars(D).find(x=>x.id===sel);if(!c)return;
+  const o=old&&chars(old).find(x=>x.id===c.id),ch=diff(c,o);
+  $('#main').innerHTML=`
+  <h1>${esc(c.name)}</h1>
+  <div class="mut">Lv.${c.lvl} · Friendship ${c.fr} · C${c.con} · fetched ${esc(D.fetchedAt)}</div>
+  <p><button id="copy" class="p">Copy build as text</button></p>
+  ${old?`<h3>Changes since ${esc($('#cmp').value)}</h3>${ch.length?ch.map(x=>`<div class="chg">${esc(x)}</div>`).join(''):'<div class="mut">No changes</div>'}`:''}
+  ${c.wp?`<h3>Weapon</h3><div class="box">${esc(c.wp.name)} — Lv.${c.wp.lvl} · R${c.wp.r}</div>`:''}
+  <h3>Talents</h3><div class="grid">${c.tal.map(t=>`<div class="box"><b>${esc(t.name)}</b>Lv.${t.lvl}</div>`).join('')}</div>
+  <h3>Stats</h3><div class="grid">${c.st.map(s=>`<div class="box"><b>${esc(s.n)}</b>${esc(s.v)}</div>`).join('')}</div>
+  <h3>Artifacts</h3>${c.rel.map(r=>`<div class="box rel"><b>${esc(r.pos)} · ${esc(r.set)}</b>${esc(r.name)} <span class="mut">+${r.lvl}</span> — ${esc(r.main)}
+    <ul>${r.subs.map(s=>`<li>${esc(s)}</li>`).join('')}</ul></div>`).join('')}`;
+  $('#copy').onclick=async()=>{await navigator.clipboard.writeText(text(c));say('Copied.')};
+}
+
+async function load(){
+  try{
+    D=await api('/api/data?source='+SRC());
+    if(!D.list){$('#list').innerHTML='';$('#main').innerHTML='<p class="mut">No data for this source yet. Press Refresh.</p>';say('');return}
+    const s=await api('/api/snapshots?source='+SRC());
+    $('#cmp').innerHTML='<option value="">Compare with snapshot…</option>'+s.map(n=>`<option>${n}</option>`).join('');
+    if(!sel)sel=(chars(D)[0]||{}).id;
+    say(`${D.list.length} characters · ${D.fetchedAt}`);renderList();renderMain();
+  }catch(e){say(e.message,1)}
+}
+$('#ref').onclick=async()=>{
+  say('Fetching…');$('#ref').disabled=true;
+  try{await api('/api/refresh?source='+SRC(),{method:'POST'});await load()}catch(e){say(e.message,1)}
+  $('#ref').disabled=false;
+};
+$('#src').onchange=()=>{try{localStorage.setItem('src',SRC())}catch(e){}sel=null;old=null;load()};
+try{const s=localStorage.getItem('src');if(s)$('#src').value=s}catch(e){}
+$('#q').oninput=renderList;
+$('#cmp').onchange=async e=>{old=e.target.value?await api('/api/snapshot/'+e.target.value):null;renderMain()};
+load();
+</script></body></html>
